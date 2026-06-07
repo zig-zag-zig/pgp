@@ -1,0 +1,244 @@
+#!/bin/bash
+
+default_outgoing_file="send.txt"
+default_incoming_file="received.txt"
+default_encrypted_file="encrypted.asc"
+default_decrypted_file="decrypted.txt"
+
+show_main_menu() {
+  echo ""
+  echo "What would you like to do?"
+  echo "[1] Encrypt a file"
+  echo "[2] Decrypt a file"
+  echo "[3] Import a public key"
+  echo "[4] Delete a public key"
+  echo "[5] Import a private key"
+  echo "[6] Delete a private key"
+  echo "[7] List imported recipients"
+  echo "[8] Export public key"
+  echo "[9] Export private key"
+  echo "[q] Quit"
+}
+
+list_recipients() {
+  echo "Imported recipients:"
+  gpg --list-keys --with-colons | awk -F: '/^uid:/ {print $10}' | nl
+}
+
+select_recipient() {
+  mapfile -t recipients < <(gpg --list-keys --with-colons | awk -F: '/^uid:/ {print $10}')
+  if [ ${#recipients[@]} -eq 0 ]; then
+    echo "No recipients found. Import a public key first."
+    return 1
+  fi
+
+  echo "Select a recipient:"
+  for i in "${!recipients[@]}"; do
+    echo "[$((i+1))] ${recipients[$i]}"
+  done
+
+  read -r -p "Enter selection: " recipient_index
+  recipient_index=$((recipient_index-1))
+
+  if ! [[ "$recipient_index" =~ ^[0-9]+$ ]] || [ "$recipient_index" -ge "${#recipients[@]}" ] || [ "$recipient_index" -lt 0 ]; then
+    echo "Invalid selection."
+    return 1
+  fi
+
+  selected_recipient="${recipients[$recipient_index]}"
+}
+
+import_key() {
+  key_type=$1
+  read -r -p "Do you want to paste the $key_type key or provide a file path? (p/f): " method
+
+  if [ "$method" = "p" ]; then
+    echo "Paste the $key_type key below. Press Ctrl+D when you're done:"
+    if gpg --import; then
+      echo "$key_type key imported successfully."
+    else
+      echo "Failed to import $key_type key."
+    fi
+  elif [ "$method" = "f" ]; then
+    read -r -p "Enter the path to the $key_type key file: " keyfile
+    if [ ! -f "$keyfile" ]; then
+      echo "File not found: $keyfile"
+    elif gpg --import "$keyfile"; then
+      echo "$key_type key imported successfully."
+    else
+      echo "Failed to import $key_type key from $keyfile."
+    fi
+  else
+    echo "Invalid choice. Please enter 'p' for paste or 'f' for file."
+  fi
+}
+
+export_public_key() {
+  mapfile -t keys < <(gpg --list-keys --with-colons | awk -F: '/^uid:/ {print $10}')
+  if [ ${#keys[@]} -eq 0 ]; then
+    echo "No public keys found to export."
+    return
+  fi
+
+  echo "Select a public key to export:"
+  for i in "${!keys[@]}"; do
+    echo "[$((i+1))] ${keys[$i]}"
+  done
+
+  read -r -p "Enter selection (or 'c' to cancel): " export_index
+  if [ "$export_index" = "c" ]; then
+    return
+  fi
+
+  export_index=$((export_index-1))
+  selected_key="${keys[$export_index]}"
+
+  read -r -p "Enter output filename for public key (default: public-key.asc): " pubfile
+  pubfile=${pubfile:-public-key.asc}
+
+  if gpg --armor --export "$selected_key" > "$pubfile"; then
+    echo "Public key exported to $pubfile"
+  else
+    echo "Failed to export public key."
+  fi
+}
+
+export_private_key() {
+  mapfile -t keys < <(gpg --list-secret-keys --with-colons | awk -F: '/^uid:/ {print $10}')
+  if [ ${#keys[@]} -eq 0 ]; then
+    echo "No private keys found to export."
+    return
+  fi
+
+  echo "Select a private key to export:"
+  for i in "${!keys[@]}"; do
+    echo "[$((i+1))] ${keys[$i]}"
+  done
+
+  read -r -p "Enter selection (or 'c' to cancel): " export_index
+  if [ "$export_index" = "c" ]; then
+    return
+  fi
+
+  export_index=$((export_index-1))
+  selected_key="${keys[$export_index]}"
+
+  read -r -p "Enter output filename for private key (default: private-key.asc): " privfile
+  privfile=${privfile:-private-key.asc}
+
+  if gpg --armor --export-secret-keys "$selected_key" > "$privfile"; then
+    echo "Private key exported to $privfile"
+  else
+    echo "Failed to export private key."
+  fi
+}
+
+delete_key() {
+  key_type=$1
+  if [ "$key_type" = "public" ]; then
+    mapfile -t keys < <(gpg --list-keys --with-colons | awk -F: '/^uid:/ {print $10}')
+    delete_cmd="--delete-key"
+  else
+    mapfile -t keys < <(gpg --list-secret-keys --with-colons | awk -F: '/^uid:/ {print $10}')
+    delete_cmd="--delete-secret-key"
+  fi
+
+  if [ ${#keys[@]} -eq 0 ]; then
+    echo "No $key_type keys to delete."
+    return
+  fi
+
+  echo "Select a $key_type key to delete:"
+  for i in "${!keys[@]}"; do
+    echo "[$((i+1))] ${keys[$i]}"
+  done
+
+  read -r -p "Enter selection (or 'c' to cancel): " delete_index
+
+  if [ "$delete_index" = "c" ]; then
+    return
+  fi
+
+  delete_index=$((delete_index-1))
+  selected_key="${keys[$delete_index]}"
+
+  # Check if trying to delete a public key that has a private key
+  if [ "$key_type" = "public" ] && gpg --list-secret-keys "$selected_key" &>/dev/null; then
+    echo "Error: A private key exists for '$selected_key'. Delete the private key first."
+    return 1
+  fi
+
+  if gpg --yes $delete_cmd "$selected_key"; then
+    echo "$key_type key deleted: $selected_key"
+  else
+    echo "Failed to delete $key_type key: $selected_key"
+  fi
+}
+
+while true; do
+  show_main_menu
+  read -r -p "Enter your choice: " choice
+
+  case "$choice" in
+    1)
+      if select_recipient; then
+        read -r -p "Enter the file to encrypt (default: $default_outgoing_file): " file
+        file=${file:-$default_outgoing_file}
+        if [ ! -f "$file" ]; then
+          echo "Error: File not found: $file"
+          continue
+        fi
+        read -r -p "Enter output file (default: $default_encrypted_file): " outfile
+        outfile=${outfile:-$default_encrypted_file}
+        if gpg --encrypt --sign --armor --recipient "$selected_recipient" -o "$outfile" "$file"; then
+          echo "File encrypted and saved as $outfile"
+        else
+          echo "Encryption failed"
+        fi
+      fi
+      ;;
+    2)
+      read -r -p "Enter the file to decrypt (default: $default_incoming_file): " file
+      file=${file:-$default_incoming_file}
+      if [ ! -f "$file" ]; then
+        echo "Error: File not found: $file"
+        continue
+      fi
+      read -r -p "Enter output file (default: $default_decrypted_file): " outfile
+      outfile=${outfile:-$default_decrypted_file}
+      if gpg --decrypt -o "$outfile" "$file"; then
+        echo "File decrypted and saved as $outfile"
+      else
+        echo "Decryption failed"
+      fi
+      ;;
+    3)
+      import_key "public"
+      ;;
+    4)
+      delete_key "public"
+      ;;
+    5)
+      import_key "private"
+      ;;
+    6)
+      delete_key "private"
+      ;;
+    7)
+      list_recipients
+      ;;
+    8)
+      export_public_key
+      ;;
+    9)
+      export_private_key
+      ;;
+    q|Q)
+      echo "Goodbye!"
+      break
+      ;;
+    *)
+      echo "Invalid option. Try again."
+      ;;
+  esac
+done

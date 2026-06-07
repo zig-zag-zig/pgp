@@ -1,0 +1,15 @@
+.DS_Store
+*.log
+*.tmp
+dist/
+
+# Do not commit keys or encrypted payloads by accident.
+*.asc
+*.gpg
+*.pgp
+*.key
+*.pem
+send.txt
+received.txt
+encrypted.asc
+decrypted.txt
